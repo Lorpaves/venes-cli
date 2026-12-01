@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { cachedAccount, isInstalled, isSessionOpen, openPanes, paste, pressKey, readScreen, runsClaude, startSession, tailnetAccountOf } from '../../src/rex.mjs';
-import { hasTerminal, resumeTerminal, sendEscape, sendText, settleCommand, terminalFrom, sendMessage } from '../../src/terminal.mjs';
+import {
+  cachedAccount, closeSession, isInstalled, isRexPane, isSessionOpen, openPanes, paste, pressKey, readScreen, runsClaude, startSession, tailnetAccountOf,
+} from '../../src/rex.mjs';
+import { hasTerminal, readScreen as readTerminal, resumeTerminal, sendEscape, sendText, settleCommand, terminalFrom, sendMessage } from '../../src/terminal.mjs';
 
 const SESSION = { pane: 'block:1', rexSession: 'session:1' };
 
@@ -26,7 +28,7 @@ function fakeRex(t, replies = {}) {
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 const input = args.at(-1) === '-' ? fs.readFileSync(0, 'utf8') : undefined;
-fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, input, server: process.env.REX_SERVER }) + '\\n');
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, input, server: process.env.REX_SERVER, scope: process.env.REX_SESSION, own: process.env.REX_BLOCK }) + '\\n');
 const replies = ${JSON.stringify(replies)};
 const reply = Object.entries(replies).find(([words]) => words.split(' ').every(word => args.includes(word)));
 if (typeof reply?.[1] === 'string' && reply[1].startsWith('fail')) { console.error(reply[1].slice(5) || 'no such block'); process.exit(3); }
@@ -260,6 +262,85 @@ test('tmux inside Rex is tmux\'s, because that\'s the pane keys have to reach', 
 
 test('a hook from neither has no terminal', () => {
   assert.deepEqual(terminalFrom({}), {});
+});
+
+// Rex 0.1.0-preview.23 tells a terminal its block and no longer its session (REX_SESSION), so a hook from one
+// names only the block. Taken for tmux's, every message to such a session failed where there's no tmux, as on
+// the user's work Mac (2026-12-01): 「为啥我移动端那台work的mac，claude code会话 移动端发不出去 一只显示failed」.
+const inspected = session => JSON.stringify({ session_id: session, block: { block_id: 'block:x' } });
+
+test('a hook from a Rex terminal that says no session gives a block and no session, and the block is Rex\'s', () => {
+  const headers = { 'x-venes-rex-block': 'block:1', 'x-venes-rex-session': '', 'x-venes-rex-server': 'unix:///s' };
+  assert.deepEqual(terminalFrom(headers), { pane: 'block:1', rexSession: undefined, rexServer: 'unix:///s' });
+  assert.deepEqual([isRexPane({ pane: 'block:1' }), isRexPane(SESSION), isRexPane({ pane: '%3' }), isRexPane({ pane: 'console:4' }), isRexPane({})], [true, true, false, false, false]);
+});
+
+test('a block named without its session is read in Rex, in the session Rex says it\'s in, asked once', async t => {
+  const calls = fakeRex(t, { inspect: inspected('session:3'), format: JSON.stringify({ content: 'the screen\n', eof: true }) });
+  assert.equal(await readTerminal({ pane: 'block:3', rexServer: 'unix:///s' }), 'the screen\n');
+  assert.equal(await readScreen({ pane: 'block:3', rexServer: 'unix:///s' }), 'the screen\n');
+  const args = calls().map(call => call.args);
+  assert.deepEqual(args[0], ['--autostart=false', 'block', 'inspect', 'block:3', '--json']);
+  assert.deepEqual(args.slice(1).map(call => call.slice(0, 7)), Array.from({ length: 2 }, () => ['--autostart=false', 'block', 'call', '-s', 'session:3', '-b', 'block:3']));
+  assert.ok(calls().every(call => call.server === 'unix:///s'));
+});
+
+test('a message to such a block is pasted with that session, and Enter pressed there', async t => {
+  const calls = fakeRex(t, { inspect: inspected('session:4'), format: plain });
+  await sendText({ pane: 'block:4' }, 'hello', () => undefined);
+  const pasted = calls().find(({ args }) => args.includes('block.event'));
+  assert.deepEqual(JSON.parse(pasted.input), { session_id: 'session:4', block_id: 'block:4', event: { type: 'paste', payload: { text: 'hello' } } });
+  assert.deepEqual(calls().find(({ args }) => args.at(-1) === 'enter').args.slice(1, 6), ['send-key', '-s', 'session:4', '-b', 'block:4']);
+  assert.equal(calls().filter(({ args }) => args.includes('inspect')).length, 1);
+});
+
+test('a block whose command failed is asked about again, as it may be in another session now', async t => {
+  const calls = fakeRex(t, { inspect: inspected('session:5'), 'send-key': 'fail' });
+  await assert.rejects(pressKey({ pane: 'block:5' }, 'Enter'));
+  await assert.rejects(pressKey({ pane: 'block:5' }, 'Enter'));
+  assert.equal(calls().filter(({ args }) => args.includes('inspect')).length, 2);
+});
+
+test('a block Rex can\'t find is no session to type into, and nothing is pressed', async t => {
+  const calls = fakeRex(t, { inspect: 'fail:Error: block target "block:6" not found' });
+  await assert.rejects(pressKey({ pane: 'block:6' }, 'Enter'), /not found/);
+  await assert.rejects(paste({ pane: 'block:6' }, 'hi'), /not found/);
+  assert.deepEqual(calls().map(({ args }) => args[2]), ['inspect', 'inspect']);
+  assert.equal(await runsClaude({ pane: 'block:6' }), false);
+  assert.equal(await isSessionOpen('venes-1', { pane: 'block:6' }), false);
+});
+
+test('a block named without its session is open while that session lists it', async t => {
+  fakeRex(t, { inspect: inspected('session:7'), 'block ls': JSON.stringify({ blocks: [{ block_id: 'block:7' }] }) });
+  assert.equal(await isSessionOpen('venes-1', { pane: 'block:7' }), true);
+});
+
+// Rex refuses `block close -b`, the way it was asked before, so a session's window stayed open (0.1.0-preview.18 and .23).
+test('a block is closed as `block close` takes it, by itself, in its session', async t => {
+  const calls = fakeRex(t, { inspect: inspected('session:8') });
+  await closeSession('venes-1', SESSION);
+  assert.deepEqual(calls().at(-1).args, ['--autostart=false', 'block', 'close', '-s', 'session:1', 'block:1']);
+  await closeSession('venes-1', { pane: 'block:8' });
+  assert.deepEqual(calls().at(-1).args, ['--autostart=false', 'block', 'close', '-s', 'session:8', 'block:8']);
+});
+
+// The helper is started from a session's hook, in that session's terminal, and Rex 0.1.0-preview.18 looks for a
+// block only in REX_SESSION's session when that's set: a block in any other was never found.
+test('the terminal the helper was started from is no scope for what it asks of Rex', async t => {
+  const calls = fakeRex(t, { inspect: inspected('session:9'), process: JSON.stringify({ foreground: { name: 'claude' } }) });
+  const { REX_SESSION, REX_BLOCK } = process.env;
+  process.env.REX_SESSION = 'session:mine';
+  process.env.REX_BLOCK = 'block:mine';
+  t.after(() => {
+    for (const [key, value] of Object.entries({ REX_SESSION, REX_BLOCK })) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  await pressKey(SESSION, 'Enter');
+  assert.equal(await runsClaude({ pane: 'block:9' }), true);
+  await paste({ pane: 'block:9' }, 'hi');
+  assert.deepEqual(calls().map(({ scope, own }) => [scope, own]), Array.from({ length: 4 }, () => [undefined, undefined]));
 });
 
 test('a stopped session goes back in Rex where there\'s Rex, and tmux elsewhere', async t => {

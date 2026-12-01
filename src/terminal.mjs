@@ -1,5 +1,5 @@
-// What the helper does with a terminal, whichever one a session runs in. A session in Rex says so
-// with `rexSession`, one in a Windows console by its pane's name, and any other pane is tmux's.
+// What the helper does with a terminal, whichever one a session runs in. A session in Rex says so by
+// its pane, a block's id, one in a Windows console by its pane's name, and any other pane is tmux's.
 
 import * as rex from './rex.mjs';
 import { plainText, runsOf, screenCells } from './screen.mjs';
@@ -53,10 +53,10 @@ export const pause = ms => new Promise(resolve => { setTimeout(resolve, ms); });
 // Whether a terminal's program is its shell, as when what ran in it has quit back to it.
 export const isShell = program => /^-?(zsh|bash|fish|sh|dash|ksh|tcsh|csh|nu|pwsh|powershell|cmd)(\.exe)?$/i.test(String(program ?? '').split(/[\\/]/).pop());
 export const bottomOf = screen => screen.trimEnd().split('\n').slice(-DIALOG_SEARCH_LINES).join('\n');
-const backendOf = session => (session.rexSession ? rex : winconsole.isConsolePane(session) ? winconsole : tmux);
+const backendOf = session => (rex.isRexPane(session) ? rex : winconsole.isConsolePane(session) ? winconsole : tmux);
 // Whether the terminal a session is in is still there: false once it has closed, and nothing when that
 // can't be told. `asked` keeps what each terminal's server said, for the sessions that share one.
-const serverOf = session => (session.rexSession ? `rex ${session.rexServer ?? ''}` : winconsole.isConsolePane(session) ? 'console' : `tmux ${session.tmuxSocket ?? ''}`);
+const serverOf = session => (rex.isRexPane(session) ? `rex ${session.rexServer ?? ''}` : winconsole.isConsolePane(session) ? 'console' : `tmux ${session.tmuxSocket ?? ''}`);
 export async function hasTerminal(session, asked = new Map()) {
   const server = serverOf(session);
   if (!asked.has(server)) asked.set(server, backendOf(session).openPanes(session));
@@ -300,7 +300,8 @@ export function terminalFrom(headers) {
   const pane = headers['x-venes-pane'];
   if (pane) return { pane, socket: tmux.parseTmuxEnv(headers['x-venes-tmux']) };
   const block = headers['x-venes-rex-block'];
-  if (block) return { pane: block, rexSession: headers['x-venes-rex-session'], rexServer: headers['x-venes-rex-server'] || undefined };
+  // Rex tells a terminal its session no longer (0.1.0-preview.23), and the hook then says none.
+  if (block) return { pane: block, rexSession: headers['x-venes-rex-session'] || undefined, rexServer: headers['x-venes-rex-server'] || undefined };
   // On Windows, with neither: the console of whatever ran the hook, by that process.
   const process = Number(headers['x-venes-console']);
   return Number.isInteger(process) && process > 0 ? { pane: `${winconsole.PANE_PREFIX}${process}` } : {};

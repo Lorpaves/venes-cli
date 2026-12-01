@@ -46,7 +46,7 @@ import { choicesOf, chooseRow, isAbout, knownTexts, readPrompt } from './prompt.
 import {
   MAX_ATTACHMENTS, answersWithAttachments, discardUpload, findUpload, markSent, pruneIncoming, pruneUploads, removeUploads, saveReceived, saveUpload,
 } from './uploads.mjs';
-import { INSTALL_FOLDER as REX_FOLDER, cachedAccount, runsClaude as rexRunsClaude } from './rex.mjs';
+import { INSTALL_FOLDER as REX_FOLDER, cachedAccount, isRexPane, runsClaude as rexRunsClaude } from './rex.mjs';
 import { screenAccess, sshAccess } from './ssh.mjs';
 import { accountLimits, pruneStatus, readStatus, readWorkspace, statusFacts, toldStatus } from './status.mjs';
 import { Prices } from './prices.mjs';
@@ -1168,7 +1168,7 @@ export async function restoreSessions(store, paths, terminal = resumeTerminal())
   const isAlive = record => {
     if (isConsolePane(record)) return consoles?.has(record.pane) ?? false;
     if (record.agent === ANTIGRAVITY) return runsAntigravity(terminal, record);
-    return record.rexSession ? rexRunsClaude(record) : running.has(`${record.tmuxSocket ?? null}|${record.pane}`);
+    return isRexPane(record) ? rexRunsClaude(record) : running.has(`${record.tmuxSocket ?? null}|${record.pane}`);
   };
   const alive = await Promise.all(records.map(isAlive));
   store.restore(records.filter((_, index) => alive[index]).map(record => (record.agent ? record : { ...record, ...lastWords(record.transcriptPath) })));

@@ -42,18 +42,55 @@ export function isInstalled() {
 // this Mac's server whenever it can't reach the one it was given.
 const onlyServer = () => (process.env.VENES_REX_SERVER ? ['-S', process.env.VENES_REX_SERVER, '--autostart=false'] : []);
 
+// The terminal the helper itself was started from, which a session's hook started it in: every command
+// names the block and session it's for instead. Left in place, REX_SESSION has Rex look for a block only
+// in that session (0.1.0-preview.18), which is wherever the helper happened to start.
+const OWN_TERMINAL = new Set(['REX_SESSION', 'REX_BLOCK']);
+
 async function rex({ rexServer } = {}, args, input) {
-  const env = rexServer ? { ...process.env, REX_SERVER: rexServer } : process.env;
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !OWN_TERMINAL.has(key)));
+  if (rexServer) env.REX_SERVER = rexServer;
   const child = exec('rex', [...onlyServer(), ...args], { timeout: COMMAND_TIMEOUT_MS, maxBuffer: OUTPUT_BYTES, env });
   if (input !== undefined) child.child.stdin.end(input);
   const { stdout } = await child;
   return stdout;
 }
 
-const blockTarget = ({ pane, rexSession }) => ['-s', rexSession, '-b', pane];
+// A block's id says it's Rex's. A session in one is told of by its hook, with the block, and with its
+// session where Rex told the terminal that (REX_SESSION): from 0.1.0-preview.23 it tells only the block.
+const BLOCK_PREFIX = 'block:';
+export const isRexPane = session => Boolean(session?.rexSession) || String(session?.pane ?? '').startsWith(BLOCK_PREFIX);
+
+// The session a block is in, which a command about the block names, and pasting into it can't do without:
+// the one a hook said, or else the one Rex says when asked by the block's id, kept from then on. A command
+// that fails forgets it, so that a block moved to another session is asked about again.
+const KEPT_BLOCKS = 500;
+const blockSessions = new Map();
+
+async function sessionOf(target) {
+  if (target.rexSession) return target.rexSession;
+  const kept = blockSessions.get(target.pane);
+  if (kept) return kept;
+  const { session_id: found } = JSON.parse(await rex(target, ['--autostart=false', 'block', 'inspect', target.pane, '--json']));
+  if (typeof found !== 'string' || !found) throw new Error(`Rex didn't say which session ${target.pane} is in.`);
+  if (blockSessions.size >= KEPT_BLOCKS) blockSessions.delete(blockSessions.keys().next().value);
+  blockSessions.set(target.pane, found);
+  return found;
+}
+
+// `work` with the session the block is in.
+async function onBlock(target, work) {
+  const session = await sessionOf(target);
+  try {
+    return await work(session);
+  } catch (error) {
+    blockSessions.delete(target.pane);
+    throw error;
+  }
+}
 
 async function callBlock(session, method, args) {
-  return JSON.parse(await rex(session, ['--autostart=false', 'block', 'call', ...blockTarget(session), method, JSON.stringify(args)]));
+  return JSON.parse(await onBlock(session, id => rex(session, ['--autostart=false', 'block', 'call', '-s', id, '-b', session.pane, method, JSON.stringify(args)])));
 }
 
 async function readFormatted(session, format) {
@@ -78,13 +115,16 @@ export const readScreen = session => readFormatted(session, 'text');
 export const readStyledScreen = session => readFormatted(session, 'vt');
 
 export async function pressKey(session, key) {
-  await rex(session, ['--autostart=false', 'send-key', ...blockTarget(session), KEYS[key] ?? key]);
+  await onBlock(session, id => rex(session, ['--autostart=false', 'send-key', '-s', id, '-b', session.pane, KEYS[key] ?? key]));
 }
 
-// On stdin, because a message can be longer than an argument can.
+// On stdin, because a message can be longer than an argument can. Rex takes a paste only with the
+// session the block is in.
 export async function paste(session, text) {
-  const event = { session_id: session.rexSession, block_id: session.pane, event: { type: 'paste', payload: { text } } };
-  await rex(session, ['--autostart=false', 'api', 'call', 'block.event', '-'], JSON.stringify(event));
+  await onBlock(session, id => {
+    const event = { session_id: id, block_id: session.pane, event: { type: 'paste', payload: { text } } };
+    return rex(session, ['--autostart=false', 'api', 'call', 'block.event', '-'], JSON.stringify(event));
+  });
 }
 
 // Where a phone can reach this server, if Tailscale is on in it.
@@ -169,16 +209,19 @@ export async function startSession({ name, cwd, command, env }) {
   return { pane, rexSession };
 }
 
-// Closes the block of a window started with `startSession`, and whatever still runs in it.
+// Closes the block of a window started with `startSession`, and whatever still runs in it. `block close`
+// takes the block as it is, and refuses one given with `-b` (0.1.0-preview.18 and .23).
 export async function closeSession(_, target) {
-  await rex(target, ['--autostart=false', 'block', 'close', ...blockTarget(target)]);
+  await onBlock(target, id => rex(target, ['--autostart=false', 'block', 'close', '-s', id, target.pane]));
 }
 
 export async function isSessionOpen(_, target) {
   try {
-    const { blocks } = JSON.parse(await rex(target, ['--autostart=false', 'block', 'ls', '-s', target.rexSession, '--json']));
+    const session = await sessionOf(target);
+    const { blocks } = JSON.parse(await rex(target, ['--autostart=false', 'block', 'ls', '-s', session, '--json']));
     return blocks.some(block => block.block_id === target.pane);
   } catch {
+    blockSessions.delete(target.pane);
     return false; // the session has gone, or Rex has
   }
 }

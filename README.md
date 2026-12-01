@@ -317,7 +317,9 @@ A Codex session's are the three choices Codex's terminal gives under `/permissio
 
 ### Rex
 
-A session running in Rex needs no tmux. Its hooks carry `REX_BLOCK`, `REX_SESSION` and `REX_SERVER`, and `pane` in `sessions` is then a block id, which is all a client has to know: everything above works the same. The helper uses the `rex` command, and finds it in Rex's install folder when it was started over SSH. It reaches the Mac's own Rex server, so none of this needs Rex's network access turned on.
+A session running in Rex needs no tmux. Its hooks carry `REX_BLOCK` and `REX_SERVER`, and `pane` in `sessions` is then a block id, which is all a client has to know: everything above works the same. The helper uses the `rex` command, and finds it in Rex's install folder when it was started over SSH. It reaches the Mac's own Rex server, so none of this needs Rex's network access turned on.
+
+A session is known to be in Rex by its pane, a block's id (`block:`). Rex used to tell a terminal its session too, as `REX_SESSION`, which a hook passes on; from 0.1.0-preview.23 it tells only the block. So the helper asks Rex which session a block is in (`rex block inspect`) where no hook said, keeps that, and asks again once something done in the block fails, as a block can move to another session. It names the block and its session on every `rex` command, and runs them without the `REX_SESSION` and `REX_BLOCK` of the terminal it was itself started from: 0.1.0-preview.18 looks for a block only in that session when it's set. Until 0.45.3 a session whose hook named no session was taken for one in tmux, and on a Mac with no tmux, nothing could be typed into it from a client (2026-12-01): 「为啥我移动端那台work的mac，claude code会话 移动端发不出去 一只显示failed」. Closing a session's window in Rex didn't close it either, as `rex block close` takes its block as it is and refuses one given with `-b`.
 
 A session started before this version was installed has none of those variables, so it can't be typed into until it's restarted.
 

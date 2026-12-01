@@ -471,6 +471,32 @@ test('after a restart an Antigravity session is kept while its terminal still ru
   assert.deepEqual(asked.sort(), ['%7', 'block:1', 'block:2']);
 });
 
+test('after a restart a Claude Code session in a Rex block is kept while Claude runs there, with its session or without', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'venes-restore-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // A rex that knows two blocks, each with Claude in it, in session:1.
+  fs.writeFileSync(path.join(dir, 'rex'), `#!${process.execPath}
+const args = process.argv.slice(2);
+const block = args.find(arg => /^block:[12]$/.test(arg));
+if (!block) { console.error('block target not found'); process.exit(3); }
+if (args.includes('inspect')) process.stdout.write(JSON.stringify({ session_id: 'session:1' }));
+else process.stdout.write(JSON.stringify({ foreground: { pid: 7, name: 'claude' } }));
+`, { mode: 0o755 });
+  const { PATH } = process.env;
+  process.env.PATH = `${dir}:${PATH}`;
+  t.after(() => { process.env.PATH = PATH; });
+  const sessionsFile = path.join(dir, 'sessions.json');
+  writeRegistry(sessionsFile, [
+    { id: 'with-session', cwd: '/w', pane: 'block:1', rexSession: 'session:1' },
+    // As Rex 0.1.0-preview.23 leaves one: the hook said its block and no session.
+    { id: 'block-only', cwd: '/w', pane: 'block:2', rexServer: 'unix:///s' },
+    { id: 'block-gone', cwd: '/w', pane: 'block:3' },
+  ]);
+  const store = new SessionStore();
+  await restoreSessions(store, { sessionsFile }, {});
+  assert.deepEqual(store.sessions().map(view => view.id).sort(), ['block-only', 'with-session']);
+});
+
 test('every agent\'s stored sessions come as one list, the newest first, a page at a time', () => {
   const item = (id, lastActiveAt, more = {}) => ({ id, lastActiveAt, status: null, ...more });
   const claude = { items: [item('c9', 900), item('c7', 700), item('c5', 500), item('c1', 100)], hasMore: false };

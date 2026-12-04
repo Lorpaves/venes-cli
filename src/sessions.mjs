@@ -237,6 +237,9 @@ export class SessionStore extends EventEmitter {
 
   liveSessions() { return [...this.#sessions.values()].filter(s => s.status !== 'ended'); }
 
+  // The sessions that are over and still listed, each with when it ended (`endedAt`).
+  overSessions() { return [...this.#sessions.values()].filter(s => s.status === 'ended'); }
+
   // Sessions a restart would lose. One outside tmux can't be found again or typed into, so it
   // comes back with its next hook, as it always did.
   registry() { return this.liveSessions().filter(s => s.pane); }
@@ -392,6 +395,18 @@ export class SessionStore extends EventEmitter {
     this.#sessions.delete(id);
     this.#deleted.add(id);
     this.#emit({ id }, 'session.deleted', {});
+  }
+
+  // A session that's over with nothing of it kept on the computer, as one closed before anything was said
+  // in it, or one whose conversation was deleted since: it leaves the list, and every client hears. It
+  // isn't kept as deleted, as `forget` keeps one. Nothing of it is on its way, and if its terminal turns out
+  // to be there after all, its next hook makes a session of it again. Whether it went.
+  drop(id) {
+    const s = this.#sessions.get(id);
+    if (!s || s.status !== 'ended') return false;
+    this.#sessions.delete(id);
+    this.#emit({ id }, 'session.deleted', {});
+    return true;
   }
 
   pendingFor(session) {
@@ -759,6 +774,7 @@ export class SessionStore extends EventEmitter {
     for (const message of s.held.splice(0)) this.failSend(s, message, ended);
     this.#dropQueued(s, ended);
     this.#setStatus(s, 'ended');
+    s.endedAt = Date.now();
     this.#emit(s, 'session.ended', { reason });
   }
 

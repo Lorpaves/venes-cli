@@ -24,6 +24,7 @@ import { readMode, switchMode } from './mode.mjs';
 import { DEFAULT_PAGE_SIZE, Library, joinedStatus, mergedPage } from './library.mjs';
 import { isWorthReplaying, lightPage } from './light.mjs';
 import { foldedPage, foldedTurn, foldOverOf, foldRunsOf, stretchOf } from './fold.mjs';
+import { startDroppingGone } from './gone.mjs';
 import { switchInPicker } from './picker.mjs';
 import { removeSession, stopSession } from './remove.mjs';
 import { askAgain, dialogLeft, quitInTerminal, restartSession, resumeSession } from './resume.mjs';
@@ -1250,6 +1251,8 @@ export async function startDaemon(paths) {
       .finally(() => { session.limitAsking = false; });
   });
   const transcripts = followTranscripts(store, { every: TRANSCRIPT_POLL_MS });
+  // A session that's over with nothing of it kept on the computer leaves the list. See `gone.mjs`.
+  const stopDropping = startDroppingGone(store, [codex, antigravity, terminals]);
   await listen(hookServer, paths.hookSocket);
   await listen(clientServer, paths.clientSocket);
   fs.writeFileSync(paths.pidFile, String(process.pid));
@@ -1262,6 +1265,7 @@ export async function startDaemon(paths) {
       const reading = usage.stop();
       stopSaving();
       transcripts.stop();
+      stopDropping();
       codex.stop();
       antigravity.stop();
       terminals.stop();

@@ -32,6 +32,7 @@ import { mediaTypeOf, moveToTrash } from './files.mjs';
 import { imageSize } from './imagesize.mjs';
 import { checkedFolder } from './folders.mjs';
 import { HelperError } from './errors.mjs';
+import { isMissing } from './gone.mjs';
 import { choicesOf, chooseRow } from './prompt.mjs';
 import { PAGE_KEYS, emptyBox, pageOf as openPageOf } from './terminal.mjs';
 import { VERSION } from './version.mjs';
@@ -815,6 +816,12 @@ export class Antigravity {
     if (this.#sessions.has(sessionId)) return true;
     // Not by what Antigravity's summary lists: a deleted conversation can still have a row there.
     return SESSION_ID.test(sessionId) && fs.existsSync(path.join(this.#data, 'conversations', `${sessionId}.db`));
+  }
+
+  // Whether nothing is kept of a session of its own that's over: its conversation's file has gone, as
+  // when it was deleted at the Mac, or by whatever started Antigravity there. See `gone.mjs`.
+  keepsNothing({ id }) {
+    return SESSION_ID.test(id) && isMissing(path.join(this.#data, 'conversations', `${id}.db`));
   }
 
   // The conversations Antigravity has stored, newest first, for the library's first page. One with a

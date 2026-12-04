@@ -658,6 +658,23 @@ test('a stored conversation is read from its transcript, and opened in a termina
   await assert.rejects(agent.send({ sessionId: 'f0000000-0000-4000-8000-000000000002', text: 'x' }), { code: 'unknown_session' });
 });
 
+test('a session that\'s over keeps nothing once its conversation\'s file has gone, as when a script deleted it', async t => {
+  const { agent, store, hook, write, stored, data, terminal, until } = setup(t);
+  stored();
+  write([user(0, 'write the copy')]);
+  await hook('SessionStart', { lastUserInput: 'write the copy' });
+  const known = store.get(ID);
+  assert.equal(agent.keepsNothing(known), false);
+  // Its tab is closed, and then the conversation is deleted where Antigravity keeps it.
+  terminal.isGone = true;
+  await until(() => store.get(ID).status === 'ended', 'the session ends with its terminal');
+  assert.equal(agent.keepsNothing(known), false);
+  for (const file of conversationFiles(data, ID)) fs.rmSync(file, { recursive: true, force: true });
+  assert.equal(agent.keepsNothing(known), true);
+  // An id that names no file of Antigravity's says nothing.
+  assert.equal(agent.keepsNothing({ id: '../../etc' }), false);
+});
+
 test('a stored conversation is deleted as Antigravity deletes one: its files to the Trash, and out of Antigravity\'s lists', async t => {
   const rows = [{ conversation_id: ID, title: 'Read Note', last_modified_time: '2026-11-15 10:39:39+00:00', workspace_uris: `["file://${os.tmpdir()}"]`, step_count: 4 }];
   const { agent, events, terminal, data, stored, write, trashed, forgotten, killed } = setup(t, { rows });

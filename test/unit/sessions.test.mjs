@@ -1674,6 +1674,36 @@ test('a session that\'s deleted goes, and every client hears', () => {
   assert.equal(events.at(-1).sessionId, 'a');
 });
 
+test('a session that\'s over with nothing kept of it is dropped, and every client hears', () => {
+  const { store, hook, events } = setup();
+  hook('SessionStart', {});
+  // One still going isn't dropped, whatever is kept of it.
+  assert.equal(store.drop('a'), false);
+  assert.equal(store.get('a').status, 'idle');
+  hook('SessionEnd', { reason: 'other' });
+  assert.deepEqual(store.overSessions().map(s => [s.id, typeof s.endedAt]), [['a', 'number']]);
+  assert.equal(store.drop('a'), true);
+  assert.deepEqual([store.find('a'), store.sessions(), store.overSessions()], [undefined, [], []]);
+  assert.deepEqual([events.at(-1).kind, events.at(-1).sessionId], ['session.deleted', 'a']);
+  // There's nothing to drop twice, and nothing is said twice.
+  const said = events.length;
+  assert.equal(store.drop('a'), false);
+  assert.equal(store.drop('never-heard-of'), false);
+  assert.equal(events.length, said);
+});
+
+test('a dropped session whose terminal is there after all is a session again with its next hook', () => {
+  const { store, hook, kinds } = setup();
+  hook('SessionStart', {});
+  hook('SessionEnd', { reason: 'other' });
+  store.drop('a');
+  const before = kinds().length;
+  hook('UserPromptSubmit', { prompt: 'hi' });
+  assert.equal(store.get('a').status, 'running');
+  assert.ok(kinds().slice(before).includes('session.discovered'));
+  assert.ok(kinds().slice(before).includes('message.user'));
+});
+
 test('a session the helper never heard from can be deleted too', () => {
   const { store, events } = setup();
   store.forget('stored');
